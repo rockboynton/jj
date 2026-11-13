@@ -17,6 +17,7 @@ use std::hash::Hash;
 use std::io;
 
 use jj_lib::config::ConfigGetError;
+use jj_lib::config::StackedConfig;
 use jj_lib::graph::GraphEdge;
 use jj_lib::graph::GraphEdgeType;
 use jj_lib::settings::UserSettings;
@@ -35,6 +36,10 @@ use renderdag::pipeline::row_shape_to_prefix_lines::box_drawing::Square;
 use crate::formatter::Formatter;
 use crate::formatter::FormatterExt as _;
 use crate::ui::Ui;
+
+mod branch_drawing;
+
+use self::branch_drawing::Branch;
 
 /// Color labels for graph lines, under the `graph` label. A line has the label
 /// that matches its line ID. Twelve labels allow six basic terminal colors and
@@ -64,6 +69,7 @@ pub struct SaplingGraphLog<'writer, K> {
     columns_to_chars: fn(u64) -> u64,
     formatter: &'writer mut dyn Formatter,
     ui: &'writer Ui,
+    style: GraphStyle,
 }
 
 fn convert_graph_edge_into_ancestor<K: Clone>(e: &GraphEdge<K>) -> Ancestor<K> {
@@ -116,6 +122,15 @@ where
         }
         render_node_symbol(glyph_formatter.as_mut())?;
         drop(glyph_formatter);
+        let mut glyph = String::from_utf8_lossy(&glyph);
+        // The escape codes of the colors cannot contain these symbols, so the
+        // search finds only the symbol of the node.
+        if self.style == GraphStyle::Branch
+            && let Some(symbol) = glyph.chars().find(|c| "○●◆".contains(*c))
+        {
+            let dot = branch_node_dot(symbol != '○', !row_shape.is_head, !row_shape.is_root);
+            glyph = glyph.replacen(symbol, dot, 1).into();
+        }
         let mut result = Ok(());
         self.text.write_next_lines(
             |text, color| {
@@ -125,7 +140,7 @@ where
             },
             prefix_lines,
             row_shape.separator_line,
-            &String::from_utf8_lossy(&glyph),
+            &glyph,
             text,
             self.shaper.options().min_row_height,
         );
@@ -137,6 +152,18 @@ where
         let columns = self.shaper.width(Some(id), Some(&parents));
         (self.columns_to_chars)(columns).try_into().unwrap()
     }
+}
+
+/// The branch drawing commit dot, full or hollow. `up` and `down` add stubs
+/// that join the lines above and below the node.
+fn branch_node_dot(full: bool, up: bool, down: bool) -> &'static str {
+    const DOTS: [[&str; 2]; 4] = [
+        ["\u{f5ef}", "\u{f5ee}"],
+        ["\u{f5f7}", "\u{f5f6}"],
+        ["\u{f5f9}", "\u{f5f8}"],
+        ["\u{f5fb}", "\u{f5fa}"],
+    ];
+    DOTS[usize::from(up) * 2 + usize::from(down)][usize::from(full)]
 }
 
 /// Writes one piece of graph text, with the color label of its line.
@@ -168,11 +195,16 @@ pub enum GraphStyle {
     AsciiLarge,
     Curved,
     Square,
+    Branch,
 }
 
 impl GraphStyle {
     pub fn from_settings(settings: &UserSettings) -> Result<Self, ConfigGetError> {
-        settings.get("ui.graph.style")
+        Self::from_config(settings.config())
+    }
+
+    pub fn from_config(config: &StackedConfig) -> Result<Self, ConfigGetError> {
+        config.get("ui.graph.style")
     }
 }
 
@@ -186,6 +218,7 @@ pub fn get_graphlog<'a, K: Clone + Debug + Eq + Hash + 'a>(
         GraphStyle::AsciiLarge => Box::new(AsciiLarge),
         GraphStyle::Curved => Box::new(BoxDrawing::<Curved>::new()),
         GraphStyle::Square => Box::new(BoxDrawing::<Square>::new()),
+        GraphStyle::Branch => Box::new(BoxDrawing::<Branch>::new()),
     };
     // Match renderdag's column widths for each style. PrefixLineRenderer does
     // not expose the column-to-character conversion through its public API.
@@ -211,5 +244,6 @@ pub fn get_graphlog<'a, K: Clone + Debug + Eq + Hash + 'a>(
         columns_to_chars,
         formatter,
         ui,
+        style,
     })
 }

@@ -44,6 +44,7 @@ use crate::formatter::FormatterFactory;
 use crate::formatter::HeadingLabeledWriter;
 use crate::formatter::LabeledScope;
 use crate::formatter::PlainTextFormatter;
+use crate::graphlog::GraphStyle;
 
 const BUILTIN_PAGER_NAME: &str = ":builtin";
 
@@ -72,8 +73,13 @@ impl UiOutput {
         }
     }
 
-    fn new_paged(pager_cmd: &CommandNameAndArgs) -> io::Result<Self> {
+    fn new_paged(pager_cmd: &CommandNameAndArgs, default_env: &[(&str, &str)]) -> io::Result<Self> {
         let mut cmd = pager_cmd.to_command();
+        for (key, value) in default_env {
+            if env::var_os(key).is_none() && !cmd.get_envs().any(|(name, _)| name == *key) {
+                cmd.env(key, value);
+            }
+        }
         tracing::info!(?cmd, "spawning pager");
         let mut child = cmd.stdin(Stdio::piped()).spawn()?;
         let child_stdin = child.stdin.take().unwrap();
@@ -323,7 +329,11 @@ impl StreampagerConfig {
 enum PagerConfig {
     Disabled,
     Builtin(StreampagerConfig),
-    External(CommandNameAndArgs),
+    External {
+        command: CommandNameAndArgs,
+        /// Environment variables for the pager, unless the user sets them.
+        default_env: Vec<(&'static str, &'static str)>,
+    },
 }
 
 impl PagerConfig {
@@ -335,7 +345,16 @@ impl PagerConfig {
         if args.as_str() == Some(BUILTIN_PAGER_NAME) {
             Ok(Self::Builtin(config.get("ui.streampager")?))
         } else {
-            Ok(Self::External(args))
+            let mut default_env = vec![];
+            if GraphStyle::from_config(config).is_ok_and(|style| style == GraphStyle::Branch) {
+                // The branch graph style draws symbols in the Private Use Area, which `less`
+                // shows as text such as `<UF5D0>` unless this variable marks them as printable.
+                default_env.push(("LESSUTFCHARDEF", "E000-F8FF:p"));
+            }
+            Ok(Self::External {
+                command: args,
+                default_env,
+            })
         }
     }
 }
@@ -393,14 +412,17 @@ impl Ui {
                     })
                     .ok()
             }
-            PagerConfig::External(command_name_and_args) => {
-                UiOutput::new_paged(command_name_and_args)
+            PagerConfig::External {
+                command,
+                default_env,
+            } => {
+                UiOutput::new_paged(command, default_env)
                     .inspect_err(|err| {
                         // The pager executable couldn't be found or couldn't be run
                         writeln!(
                             self.warning_default(),
                             "Failed to spawn pager '{name}': {err}",
-                            name = command_name_and_args.split_name(),
+                            name = command.split_name(),
                             err = format_error_with_sources(err),
                         )
                         .ok();

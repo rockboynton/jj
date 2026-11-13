@@ -764,9 +764,17 @@ log = "builtin_log_compact_full_description"
 
 ```toml
 [ui]
-# Possible values: "curved" (default), "square", "ascii", "ascii-large"
+# Possible values: "curved" (default), "square", "ascii", "ascii-large", "branch"
 graph.style = "square"
 ```
+
+The `branch` style draws the graph with the branch drawing symbols, `U+F5D0` to
+`U+F60D`. Terminals such as Kitty and Ghostty draw these symbols, so that the
+lines join with no gaps. Other terminals can show them as empty boxes. In this
+style, the node symbol `○` becomes a hollow commit dot, and `●` and `◆` become
+full commit dots. The dots join the lines above and below them. If
+`LESSUTFCHARDEF` is not set, jj sets it for the pager, so that `less` shows the
+symbols.
 
 #### Graph colors
 

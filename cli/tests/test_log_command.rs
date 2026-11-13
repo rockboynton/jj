@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::common::TestEnvironment;
+use crate::common::create_commit;
 use crate::common::to_toml_value;
 
 #[test]
@@ -1469,16 +1470,102 @@ fn test_graph_styles() {
     [EOF]
     ");
 
+    // Branch style. The node symbols `○` and `◆` become commit dots that join
+    // the lines, and `@` stays.
+    test_env.add_config(r#"ui.graph.style = "branch""#);
+    let output = work_dir.run_jj(["log", "-T=description"]);
+    insta::assert_snapshot!(output, @"
+    @    merge
+    
+       side bookmark
+       with
+       long
+       description
+       main bookmark 2
+    
+      main bookmark 1
+      initial
+    
+    [EOF]
+    ");
+
     // Invalid style name
     let output = work_dir.run_jj(["log", "--config=ui.graph.style=unknown"]);
     insta::assert_snapshot!(output, @"
     ------- stderr -------
     Config error: Invalid type or value for ui.graph.style
-    Caused by: unknown variant `unknown`, expected one of `ascii`, `ascii-large`, `curved`, `square`
+    Caused by: unknown variant `unknown`, expected one of `ascii`, `ascii-large`, `curved`, `square`, `branch`
 
     For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
     [EOF]
     [exit status: 1]
+    ");
+}
+
+#[test]
+fn test_graph_style_branch_crossing() {
+    let test_env = TestEnvironment::default();
+    test_env.add_config(r#"ui.graph.style = "branch""#);
+    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    create_commit(&work_dir, "A", &[]);
+    create_commit(&work_dir, "B", &["A"]);
+    create_commit(&work_dir, "C", &["B"]);
+    create_commit(&work_dir, "D", &["B", "A"]);
+    // The link line of C crosses the line of D to A in column 1, and the vertical line shows.
+    let output = work_dir.run_jj(["log", "-T=description", "-r=~root()"]);
+    insta::assert_snapshot!(output, @"
+    @    D
+    
+        C
+    
+       B
+    
+      A
+    
+    
+    [EOF]
+    ");
+}
+
+#[test]
+fn test_graph_style_branch_crossing_with_merge() {
+    let test_env = TestEnvironment::default();
+    test_env.add_config(r#"ui.graph.style = "branch""#);
+    test_env.run_jj_in(".", ["git", "init", "repo"]).success();
+    let work_dir = test_env.work_dir("repo");
+    create_commit(&work_dir, "A", &[]);
+    create_commit(&work_dir, "B", &["A"]);
+    create_commit(&work_dir, "C", &["B", "A"]);
+    create_commit(&work_dir, "D", &["B", "A"]);
+    create_commit(&work_dir, "D2", &["C", "B", "A"]);
+    let log = |revset: &str| work_dir.run_jj(["log", "-T=description", "-r", revset]);
+    // In column 1, the link line of C crosses the line of D to A, and merges into it. No symbol
+    // draws all three, so the vertical line shows, as at a plain crossing.
+    insta::assert_snapshot!(log("A | B | C | D"), @"
+        D
+    
+        C
+    
+       B
+    
+      A
+    
+    
+    [EOF]
+    ");
+    // The line of C forks into the line of D2 to B in column 1, and goes on to column 2.
+    insta::assert_snapshot!(log("A | B | C | D2"), @"
+    @      D2
+    
+        C
+    
+         B
+      
+        A
+      
+      
+    [EOF]
     ");
 }
 
